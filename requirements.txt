@@ -1,2 +1,4 @@
-matplotlib
-pytest
+fastapi
+uvicorn
+python-multipart
+pypdf

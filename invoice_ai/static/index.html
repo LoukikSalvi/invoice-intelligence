@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice Intelligence</title>
+<style>
+:root{--ink:#10233f;--soft:#4b5d78;--line:#d5deea;--wash:#f3f6fa;--blue:#1a62b5;--bad:#b23a12;--badbg:#ffe9df;--good:#00705a;--goodbg:#dcf4ed}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:#fff}
+header{background:var(--ink);color:#fff;padding:16px 24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+h1{font-size:20px;margin:0;margin-right:auto}h2{font-size:18px;margin:0 0 4px}h3{font-size:14px;margin:22px 0 8px}
+button,.file{font:inherit;font-weight:600;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 14px;cursor:pointer;display:inline-block}
+button.main{background:var(--blue);border-color:var(--blue);color:#fff}button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,textarea:focus-visible,.file:focus-within{outline:3px solid #8fbdf0;outline-offset:1px}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+#banner{background:#fff6d6;padding:8px 24px;font-size:14px}
+#stats{display:flex;flex-wrap:wrap;gap:8px 36px;padding:16px 24px;border-bottom:1px solid var(--line)}#stats b{font-size:24px;display:block;line-height:1.2}#stats span{color:var(--soft);font-size:13px}
+main{display:grid;grid-template-columns:minmax(300px,420px) 1fr;min-height:60vh}
+#side{border-right:1px solid var(--line)}#tabs{display:flex;gap:6px;padding:12px 16px;flex-wrap:wrap}#tabs button{padding:5px 11px;font-size:13px}#tabs [aria-pressed=true]{background:var(--ink);color:#fff}
+.item{display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);border-radius:0;padding:12px 16px;font-weight:400}.item:hover{background:var(--wash)}.item[aria-current=true]{background:#e6f0fc}
+.item b{display:flex;justify-content:space-between;gap:10px}.item small{color:var(--soft);display:block}.item small.bad{color:var(--bad)}
+.tag{font-size:12px;font-weight:600;padding:1px 9px;border-radius:99px;background:var(--wash)}.tag.review{background:var(--badbg);color:var(--bad)}.tag.accepted,.tag.approved{background:var(--goodbg);color:var(--good)}
+#detail{padding:20px 24px;min-width:0}.cols{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+label{display:block;font-size:13px;color:var(--soft);margin-bottom:10px}input,textarea{font:inherit;color:var(--ink);width:100%;border:1px solid #9fb0c6;border-radius:7px;padding:7px 10px;margin-top:2px}
+input:read-only{background:var(--wash);border-color:var(--line)}pre{background:var(--wash);border-radius:8px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin:0}
+.issues{background:var(--badbg);color:var(--bad);border-radius:8px;padding:10px 14px 10px 30px;margin:12px 0}.actions{display:flex;gap:10px;flex-wrap:wrap}
+#log{list-style:none;padding:0;margin:0;font-size:13px}#log li{padding:7px 0;border-top:1px solid var(--line)}#log span{color:var(--soft)}
+#msg{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:8px;max-width:90vw}#msg:empty{display:none}
+.empty{color:var(--soft);padding:16px}
+@media(max-width:800px){main,.cols{grid-template-columns:1fr}#side{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header><h1>Invoice Intelligence</h1>
+<label class="file" style="margin:0;color:var(--ink);font-size:15px">Upload PDF or text<input type="file" id="file" accept=".pdf,.txt"></label>
+<button id="paste">Paste text</button><button id="export">Export cleared</button><button id="reset" hidden>Reset demo</button></header>
+<div id="banner" hidden>Public demo with fictional invoices. Anyone can see what is uploaded here, so don't use real ones.</div>
+<div id="stats"></div>
+<main><section id="side" aria-label="Invoices"><div id="tabs"></div><div id="list"></div></section>
+<section id="detail" aria-live="polite"></section></main>
+<div id="msg" role="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+const LABEL={invoice_no:"Invoice number",date:"Date (YYYY-MM-DD)",gstin:"GSTIN",subtotal:"Subtotal",tax:"Tax",total:"Total"};
+const TABS=[["review","Needs review"],["accepted","Accepted"],["approved","Approved"],["rejected","Rejected"],["","All"]];
+let tab="review",current=null,timer;
+const money=v=>v==null?"No total":"₹"+v.toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+function say(t){$("msg").textContent=t;clearTimeout(timer);timer=setTimeout(()=>$("msg").textContent="",5000)}
+async function api(path,options){const r=await fetch(path,options);const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Something in the form is not valid");return d}
+const post=(path,body)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+async function attempt(f){try{await f()}catch(e){say(e.message)}}
+async function refresh(){
+  const m=await api("/api/metrics"),rows=await api("/api/invoices"+(tab?"?status="+tab:""));
+  $("stats").replaceChildren(...[[m.total,"Invoices"],[m.automatic_rate==null?"0%":Math.round(m.automatic_rate*100)+"%","Accepted automatically"],[m.review,"Waiting for a person"],[m.corrected,"Corrected before approval"],[m.rejected,"Rejected"]].map(([v,t])=>el("div",{},el("b",{textContent:v}),el("span",{textContent:t}))));
+  $("tabs").replaceChildren(...TABS.map(([k,t])=>{const b=el("button",{textContent:t+(k&&m[k]?" "+m[k]:""),onclick:()=>{tab=k;attempt(refresh)}});b.setAttribute("aria-pressed",k===tab);return b}));
+  $("list").replaceChildren(...(rows.length?rows.map(i=>{const b=el("button",{className:"item",onclick:()=>attempt(()=>open(i.id))},el("b",{},el("span",{textContent:i.fields.invoice_no||"No number"}),el("span",{textContent:money(i.fields.total)})),el("small",{textContent:i.issues.length?i.issues.join("; "):i.source,className:i.issues.length&&i.status==="review"?"bad":""}));b.setAttribute("aria-current",i.id===current);return b}):[el("p",{className:"empty",textContent:tab==="review"?"Nothing is waiting for review.":"No invoices here yet."})]));
+}
+async function open(id){
+  const i=await api("/api/invoices/"+id);current=id;const edit=i.status==="review",inputs={};
+  const form=el("div",{},el("h3",{textContent:"What the system read"}));
+  for(const k in LABEL){const n=el("input",{value:i.fields[k]??"",readOnly:!edit});inputs[k]=n;form.append(el("label",{textContent:LABEL[k]},n))}
+  const kids=[el("h2",{},"Invoice "+(i.fields.invoice_no||"#"+i.id)+" ",el("span",{className:"tag "+i.status,textContent:i.status==="review"?"needs review":i.status})),el("small",{textContent:"#"+i.id+" from "+i.source})];
+  if(i.issues.length)kids.push(el("ul",{className:"issues"},...i.issues.map(t=>el("li",{textContent:t}))));
+  if(edit){let saved="";try{saved=localStorage.getItem("reviewer")||""}catch{}
+    const who=el("input",{value:saved,maxLength:80}),note=el("textarea",{rows:2,maxLength:500});
+    const send=action=>attempt(async()=>{if(!who.value.trim())throw Error("Enter your name first");
+      try{localStorage.setItem("reviewer",who.value)}catch{}
+      const fields={};for(const k in inputs)if(inputs[k].value!==String(i.fields[k]??""))fields[k]=inputs[k].value;
+      await post("/api/invoices/"+id+"/decision",{action,reviewer:who.value,note:note.value,fields});
+      say(action==="approve"?"Approved":"Rejected");await refresh();await open(id)});
+    form.append(el("label",{textContent:"Your name"},who),el("label",{textContent:"Note (needed to reject, or to approve with a failed check)"},note),
+      el("div",{className:"actions"},el("button",{className:"main",textContent:"Approve",onclick:()=>send("approve")}),el("button",{textContent:"Reject",onclick:()=>send("reject")})))}
+  kids.push(el("div",{className:"cols"},form,el("div",{},el("h3",{textContent:"Original text"}),el("pre",{textContent:i.text}),el("h3",{textContent:"History"}),
+    el("ul",{id:"log"},...i.events.map(e=>el("li",{},el("b",{textContent:e.actor+": "+(e.action==="review"?"sent for review":e.action)}),el("br"),el("span",{textContent:new Date(e.at).toLocaleString()+(e.detail?" · "+e.detail:"")})))))));
+  $("detail").replaceChildren(...kids);await refresh()}
+async function added(i){tab=i.status;say(i.status==="review"?"Sent for review":"Accepted: every check passed");await open(i.id)}
+$("file").onchange=e=>attempt(async()=>{const f=e.target.files[0];if(!f)return;const d=new FormData();d.append("file",f);e.target.value="";await added(await api("/api/invoices/upload",{method:"POST",body:d}))});
+$("paste").onclick=()=>{current=null;const t=el("textarea",{rows:12});$("detail").replaceChildren(el("h2",{textContent:"Paste invoice text"}),el("label",{textContent:"One field per line, such as “Grand Total: Rs. 1,180.00”"},t),el("button",{className:"main",textContent:"Check invoice",onclick:()=>attempt(async()=>{if(!t.value.trim())throw Error("Paste some text first");await added(await post("/api/invoices",{text:t.value}))})}));t.focus()};
+$("export").onclick=()=>location.href="/api/export.csv";
+$("reset").onclick=()=>attempt(async()=>{await api("/api/demo/reset",{method:"POST"});tab="review";await start()});
+async function start(){await refresh();const r=await api("/api/invoices?status=review");if(r.length)await open(r[r.length-1].id);else $("detail").replaceChildren(el("p",{className:"empty",textContent:"Upload or paste an invoice to begin."}))}
+attempt(async()=>{const c=await api("/api/config");$("banner").hidden=$("reset").hidden=!c.demo;if(c.demo&&!(await api("/api/metrics")).total)await api("/api/demo/reset",{method:"POST"});await start()});
+</script>
+</body>
+</html>
